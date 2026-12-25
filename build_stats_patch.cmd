@@ -40,7 +40,8 @@ set "VSINSTALL="
 set "VSDEVCMD="
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if exist "%VSWHERE%" for /f "delims=" %%I in ('"%VSWHERE%" -latest -products * -requires Microsoft.Component.MSBuild Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2^>nul') do if not defined VSINSTALL set "VSINSTALL=%%I"
-if defined VSINSTALL if exist "%VSINSTALL%\MSBuild\Current\Bin\MSBuild.exe" set "MSBUILD=%VSINSTALL%\MSBuild\Current\Bin\MSBuild.exe"
+if defined VSINSTALL if exist "%VSINSTALL%\MSBuild\Current\Bin\amd64\MSBuild.exe" set "MSBUILD=%VSINSTALL%\MSBuild\Current\Bin\amd64\MSBuild.exe"
+if not defined MSBUILD if defined VSINSTALL if exist "%VSINSTALL%\MSBuild\Current\Bin\MSBuild.exe" set "MSBUILD=%VSINSTALL%\MSBuild\Current\Bin\MSBuild.exe"
 if defined VSINSTALL if exist "%VSINSTALL%\Common7\Tools\VsDevCmd.bat" set "VSDEVCMD=%VSINSTALL%\Common7\Tools\VsDevCmd.bat"
 if not defined MSBUILD if not exist "%VSWHERE%" if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe" set "MSBUILD=%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
 if not defined VSDEVCMD if not exist "%VSWHERE%" if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat" set "VSDEVCMD=%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"
@@ -107,27 +108,16 @@ if errorlevel 1 (
 
 echo.
 echo [3/9] Preparing librime x86/x64 development files...
-set "NEED_RIME=0"
-if not exist "%PROJECT_ROOT%include\rime_api.h" set "NEED_RIME=1"
-if not exist "%PROJECT_ROOT%lib\rime.lib" set "NEED_RIME=1"
-if not exist "%PROJECT_ROOT%lib64\rime.lib" set "NEED_RIME=1"
-if not exist "%PROJECT_ROOT%output\Win32\rime.dll" set "NEED_RIME=1"
-if not exist "%PROJECT_ROOT%output\rime.dll" set "NEED_RIME=1"
-if "%NEED_RIME%"=="1" (
+set "PATCH_RIME_VERSION=1.18.0"
+call :check_librime
+if errorlevel 1 (
   set "PATH=%PROJECT_ROOT%output;%PATH%"
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_ROOT%get-rime.ps1" -use dev -skip_server_stop
-)
-if not exist "%PROJECT_ROOT%include\rime_api.h" (
-  echo [ERROR] Failed to prepare the librime headers.
-  goto :failed
-)
-if not exist "%PROJECT_ROOT%lib\rime.lib" (
-  echo [ERROR] Failed to prepare the librime x86 import library.
-  goto :failed
-)
-if not exist "%PROJECT_ROOT%lib64\rime.lib" (
-  echo [ERROR] Failed to prepare the librime x64 import library.
-  goto :failed
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_ROOT%get-rime.ps1" -tag %PATCH_RIME_VERSION% -use dev -skip_server_stop
+  call :check_librime
+  if errorlevel 1 (
+    echo [ERROR] Failed to prepare librime %PATCH_RIME_VERSION% development files.
+    goto :failed
+  )
 )
 
 echo.
@@ -161,7 +151,7 @@ if errorlevel 1 (
 
 echo.
 echo [5/9] Building WeaselStats.exe ^(Release x64^)...
-"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /t:WeaselStats /p:Configuration=Release /p:Platform=x64 "/p:BOOST_ROOT=%BOOST_X64%" /v:minimal
+"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /nr:false /p:PreferredToolArchitecture=x64 /t:WeaselStats /p:Configuration=Release /p:Platform=x64 "/p:BOOST_ROOT=%BOOST_X64%" /v:minimal
 if errorlevel 1 (
   echo [ERROR] Failed to build WeaselStats.exe.
   goto :failed
@@ -169,7 +159,7 @@ if errorlevel 1 (
 
 echo.
 echo [6/9] Building WeaselServer.exe ^(Release x64^)...
-"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /t:WeaselServer /p:Configuration=Release /p:Platform=x64 "/p:BOOST_ROOT=%BOOST_X64%" /v:minimal
+"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /nr:false /p:PreferredToolArchitecture=x64 /t:WeaselServer /p:Configuration=Release /p:Platform=x64 "/p:BOOST_ROOT=%BOOST_X64%" /v:minimal
 if errorlevel 1 (
   echo [ERROR] Failed to build WeaselServer.exe.
   goto :failed
@@ -177,7 +167,7 @@ if errorlevel 1 (
 
 echo.
 echo [7/9] Building weaselx64.dll ^(Release x64^)...
-"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /t:WeaselTSF /p:Configuration=Release /p:Platform=x64 "/p:BOOST_ROOT=%BOOST_X64%" /v:minimal
+"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /nr:false /p:PreferredToolArchitecture=x64 /t:WeaselTSF /p:Configuration=Release /p:Platform=x64 "/p:BOOST_ROOT=%BOOST_X64%" /v:minimal
 if errorlevel 1 (
   echo [ERROR] Failed to build weaselx64.dll.
   goto :failed
@@ -185,7 +175,7 @@ if errorlevel 1 (
 
 echo.
 echo [8/9] Building weasel.dll ^(Release Win32^)...
-"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /t:WeaselTSF /p:Configuration=Release /p:Platform=Win32 "/p:BOOST_ROOT=%BOOST_X86%" /v:minimal
+"%MSBUILD%" "%PROJECT_ROOT%weasel.sln" /m /nr:false /p:PreferredToolArchitecture=x64 /t:WeaselTSF /p:Configuration=Release /p:Platform=Win32 "/p:BOOST_ROOT=%BOOST_X86%" /v:minimal
 if errorlevel 1 (
   echo [ERROR] Failed to build weasel.dll.
   goto :failed
@@ -271,6 +261,13 @@ echo.
 popd >nul
 pause
 exit /b 1
+
+:check_librime
+if not exist "%PROJECT_ROOT%include\rime_api.h" exit /b 1
+if not exist "%PROJECT_ROOT%lib\rime.lib" exit /b 1
+if not exist "%PROJECT_ROOT%lib64\rime.lib" exit /b 1
+powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; foreach ($relativePath in @('output\rime.dll','output\Win32\rime.dll')) { $path = Join-Path $env:PROJECT_ROOT $relativePath; if (!(Test-Path -LiteralPath $path -PathType Leaf)) { exit 1 }; $file = [Diagnostics.FileVersionInfo]::GetVersionInfo($path); $version = '{0}.{1}.{2}' -f $file.FileMajorPart, $file.FileMinorPart, $file.FileBuildPart; if ($version -ne $env:PATCH_RIME_VERSION) { exit 1 } }; exit 0"
+exit /b %ERRORLEVEL%
 
 :show_cpp_install_help
 echo.
