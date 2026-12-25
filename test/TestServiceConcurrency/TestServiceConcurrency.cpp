@@ -105,7 +105,7 @@ struct WindowFixture {
       HWND handle = server->Create(HWND_MESSAGE);
       SetWindowSubclass(handle, Subclass, 1, reinterpret_cast<DWORD_PTR>(this));
       ui.InServer() = true;
-      ui.Create(handle);
+      Check(handle && ui.Create(handle), "creates the isolated renderer window");
       started.set_value(handle);
       server->Run();
       ui.Destroy(true);
@@ -529,6 +529,21 @@ void TestRealBackgroundMaintenance() {
         const DWORD session = handler.AddSession(client);
         Check(session != 0,
               "real sessions are available after background deployment");
+        if (session) {
+          std::vector<std::string> commits;
+          handler.OnCommit([&](const char* text) { commits.emplace_back(text); });
+          const auto accept_reply = [](std::wstring&) { return true; };
+          for (const char key : std::string("jia")) {
+            handler.ProcessKeyEvent({static_cast<UINT>(key), 0}, session,
+                                    accept_reply);
+          }
+          Check(commits.empty(), "TSF preedit produces no statistics event");
+          handler.ProcessKeyEvent({ibus::Keycode::space, 0}, session,
+                                  accept_reply);
+          Check(commits == std::vector<std::string>{u8"甲"},
+                "TSF commit produces one statistics event with the Rime text");
+          handler.OnCommit({});
+        }
         handler.RemoveSession(session);
         handler.StartMaintenance();
         handler.EndMaintenance();
@@ -663,6 +678,17 @@ void TestRealBackgroundMaintenance() {
 }  // namespace
 
 int main() {
+  // The test includes the server implementation directly. With the new UI
+  // library the linker may omit ATL's window-module initializer in this EXE.
+  auto& window_module = ATL::_AtlWinModule;
+  const bool initialize_window_module = window_module.cbSize == 0;
+  if (initialize_window_module) {
+    window_module.cbSize = sizeof(window_module);
+    if (FAILED(ATL::AtlWinModuleInit(&window_module))) {
+      std::cerr << "Failed to initialize the ATL test window module.\n";
+      return 1;
+    }
+  }
   _Module.Init(nullptr, GetModuleHandle(nullptr));
   TestOrdinaryNotification();
   TestRenderingDoesNotWaitForWindow();
@@ -676,6 +702,8 @@ int main() {
   CloseHandle(join_entered);
   CloseHandle(allow_join);
   _Module.Term();
+  if (initialize_window_module)
+    window_module.Term();
   if (!failures) {
     std::cout << "Service concurrency tests passed.\n";
   }

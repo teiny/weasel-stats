@@ -8,7 +8,7 @@ target("TestServiceConcurrency")
   add_includedirs("$(projectdir)/WeaselIPCServer")
   add_deps("WeaselUI", "WeaselIPC")
   add_defines("RIME_IMPORTS")
-  add_links("rime", "imm32", "usp10", "comctl32", "gdiplus", "shcore")
+  add_links("rime", "imm32", "usp10", "comctl32", "d2d1", "dwrite", "d3d11", "dxgi", "dcomp", "shcore")
   add_rules("subcmd")
   after_build(function(target)
     local runtime = is_arch("x86") and "output/Win32/rime.dll" or "output/rime.dll"

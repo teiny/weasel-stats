@@ -1,21 +1,21 @@
 # 小狼毫输入统计补丁
 
-这是一个基于 [小狼毫（Weasel）](https://github.com/rime/weasel) 的 Windows 输入统计功能分支。项目保留小狼毫原有的输入法、部署和用户数据同步能力，在其基础上增加严格上屏统计、多设备数据合并和本地可视化报表。
+这是一个基于 [小狼毫（Weasel）](https://github.com/rime/weasel) 的 Windows 输入统计功能分支。项目保留小狼毫原有的输入法、部署和用户数据同步能力，在其基础上增加Rime 提交统计、多设备数据合并和本地可视化报表。
 
-本项目不是独立输入法，也不是 Rime 输入方案或外部键盘记录工具。它直接扩展小狼毫，只接收 Rime 已确认并成功上屏的提交文本，不监听其他输入法或普通键盘输入。
+本项目不是独立输入法，也不是 Rime 输入方案或外部键盘记录工具。它直接扩展小狼毫，在服务端读取 Rime 已生成的提交文本时计数，不监听其他输入法或普通键盘输入。
 
 ## 与小狼毫的关系
 
 - 上游项目是 `rime/weasel`，本仓库是面向输入统计功能的派生版本。
 - 小狼毫仍负责 TSF 输入、候选选择、上屏、托盘菜单、部署和同步流程。
 - `librime` 仍作为小狼毫的子模块使用；当前统计功能不需要修改 `librime`。
-- `WeaselServer` 在文本成功提交后，把统计事件发送给独立的 `WeaselStats` 进程。
+- `WeaselServer` 在读取 Rime 提交文本后，把统计事件发送给独立的 `WeaselStats` 进程。
 - `WeaselStats` 负责设备标识读取、计数、SQLite 持久化、同步合并和报表窗口。
 - 托盘菜单和 TSF 菜单中的“今日输入 N 字”是统计报表入口。
 
 ```text
 Rime / WeaselTSF
-        │ 成功上屏
+        │ Rime 提交文本
         ▼
   WeaselServer ──受限 IPC──> WeaselStats ──> 本地 SQLite
         │                         │
@@ -27,9 +27,9 @@ Rime / WeaselTSF
 
 ## 功能特性
 
-### 严格上屏统计
+### Rime 提交统计
 
-- 只有 Rime 最终成功提交到应用程序的文本才会计入统计。
+- 统计以 Rime 产生的提交文本为准，发生在 TSF 写入应用之前。
 - 候选栏中尚未上屏的候选词、组合过程和普通按键不会计入统计。
 - 一个汉字计为 1 字，一个英文单词也计为 1 字。
 - 标点、空白等内容不计入总字数。
@@ -86,8 +86,8 @@ Rime / WeaselTSF
 
 ## 运行要求
 
-- Windows 10 或 Windows 11。
-- 已安装与补丁版本一致的小狼毫。
+- x64 Windows 10 或 Windows 11。
+- 已安装官方小狼毫 0.18.0（PE 固定文件版本为 `0.18.0.0`）。
 - 系统提供 `winsqlite3.dll`。
 - 已安装 Microsoft Edge WebView2 Runtime，用于显示统计报表。
 
@@ -105,7 +105,7 @@ Rime / WeaselTSF
 统计报表新增以下本地构建依赖：
 
 - Boost 1.84.0
-- librime x86/x64 开发文件
+- librime 1.18.0 x86/x64 开发文件
 - Microsoft WebView2 SDK
 - Apache ECharts
 
@@ -124,7 +124,7 @@ ECharts 只在构建阶段下载，最终运行时使用嵌入的离线资源。
 1. 自动查找 Visual Studio 2022 MSBuild。
 2. 下载并校验缺失的 Boost 1.84.0、WebView2 SDK 和 ECharts 构建依赖。
 3. 编译 Boost Release x86/x64 静态库；如需使用已有 Boost，可分别通过 `WEASEL_PATCH_BOOST_X64`、`WEASEL_PATCH_BOOST_X86` 环境变量指定源码目录。
-4. 获取缺失的 librime x86/x64 开发文件，且不会停止正在运行的已安装小狼毫服务。
+4. 获取与官方 0.18.0 对应的 librime 1.18.0 x86/x64 开发文件，且不会停止正在运行的已安装小狼毫服务。
 5. 根据 `build.bat` 的版本号生成 `weasel.props`。
 6. 编译 Release x64 `WeaselStats.exe` 和 `WeaselServer.exe`。
 7. 编译 Release x64 `weaselx64.dll` 和 Release Win32 `weasel.dll`。
@@ -147,7 +147,9 @@ ZIP 根目录只包含 `WeaselStats.exe`、`WeaselServer.exe`、`weasel.dll`、`
 - `weasel-stats-patch-manifest.json`
 - `deploy_stats_patch.cmd`
 
-将一键部署脚本、构建清单与四个补丁文件放在同一目录，双击 `deploy_stats_patch.cmd`。脚本会申请管理员权限，定位小狼毫安装目录，验证基础版本、8 位批次版本和四个文件的 SHA-256，然后执行原文件备份、替换、二进制校验、失败回滚和服务重启。新版 Server 无法启动时同样会回滚。
+从 0.17.4 升级时，先运行官方 0.18.0 安装程序，由它迁移旧输入法条目和 TSF 注册。沿用原 Rime 用户数据目录即可继续读取已有统计数据库。
+
+将一键部署脚本、构建清单与四个补丁文件放在同一目录，双击 `deploy_stats_patch.cmd`。脚本会申请管理员权限，定位小狼毫安装目录，验证基础版本、8 位批次版本和四个文件的 SHA-256，然后执行原文件备份、替换、二进制校验、失败回滚和服务重启。首次部署会新增 `WeaselStats.exe`。补丁部署失败时会回滚，首次部署新增的程序文件也会移除。
 
 已经运行的应用程序可能仍持有旧版 TSF DLL。部署成功后应重启相关应用；需要让所有进程统一加载新版本时，请注销 Windows 后重新登录。
 

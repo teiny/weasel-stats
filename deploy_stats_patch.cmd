@@ -25,6 +25,13 @@ echo Weasel input statistics patch deployment
 echo ========================
 echo.
 
+set "NATIVE_ARCH=%PROCESSOR_ARCHITECTURE%"
+if defined PROCESSOR_ARCHITEW6432 set "NATIVE_ARCH=%PROCESSOR_ARCHITEW6432%"
+if /i not "%NATIVE_ARCH%"=="AMD64" (
+  echo [ERROR] This patch requires x64 Windows.
+  goto :failed_before_stop
+)
+
 call :require_file "%PATCH_DIR%WeaselStats.exe"
 if errorlevel 1 goto :failed_before_stop
 call :require_file "%PATCH_DIR%WeaselServer.exe"
@@ -52,8 +59,6 @@ if not exist "%WEASEL_ROOT%\WeaselServer.exe" (
   echo [ERROR] Invalid installation directory: %WEASEL_ROOT%
   goto :failed_before_stop
 )
-call :require_installed_file "%WEASEL_ROOT%\WeaselStats.exe"
-if errorlevel 1 goto :failed_before_stop
 call :require_installed_file "%WEASEL_ROOT%\weasel.dll"
 if errorlevel 1 goto :failed_before_stop
 call :require_installed_file "%WEASEL_ROOT%\weaselx64.dll"
@@ -92,7 +97,7 @@ set "VERSION_PATCH_TSF64=%PATCH_DIR%weaselx64.dll"
 set "PATCH_MANIFEST=%PATCH_DIR%weasel-stats-patch-manifest.json"
 echo Validating patch version consistency...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$ErrorActionPreference = 'Stop'; function Get-NumericVersion([string] $path) { $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path); $version = [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart); if ($version.ToString() -eq '0.0.0.0') { throw ('File has no valid version information: {0}' -f $path) }; return $version }; function Get-Sha256Hex([string] $path) { $stream = [IO.File]::OpenRead($path); $sha = [Security.Cryptography.SHA256]::Create(); try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '') } finally { $sha.Dispose(); $stream.Dispose() } }; function Get-Crc32([string] $value) { [uint32]$crc = [uint32]::MaxValue; foreach ($byte in [Text.Encoding]::UTF8.GetBytes($value)) { $crc = [uint32]($crc -bxor [uint32]$byte); for ($bit = 0; $bit -lt 8; ++$bit) { if (($crc -band 1) -ne 0) { $crc = [uint32](($crc -shr 1) -bxor 3988292384L) } else { $crc = [uint32]($crc -shr 1) } } }; return ('{0:X8}' -f ([uint32]($crc -bxor [uint32]::MaxValue))) }; try { $manifest = Get-Content -LiteralPath $env:PATCH_MANIFEST -Raw | ConvertFrom-Json; if ($manifest.schemaVersion -ne 1) { throw ('Unsupported manifest schema version: {0}' -f $manifest.schemaVersion) }; $buildMinute = [string]$manifest.buildMinute; $buildVersion = [string]$manifest.buildVersion; if ($buildMinute -notmatch '^\d{12}$' -or $buildVersion -notmatch '^[0-9A-F]{8}$') { throw 'Invalid build minute or patch build version format' }; $calculatedVersion = Get-Crc32 $buildMinute; if ($calculatedVersion -cne $buildVersion) { throw ('Patch build version validation failed: manifest {0}, calculated {1}' -f $buildVersion, $calculatedVersion) }; $base = Get-NumericVersion $env:VERSION_BASE; if ([string]$manifest.baseVersion -ne $base.ToString()) { throw ('Manifest base version mismatch: {0}; installed version: {1}' -f $manifest.baseVersion, $base) }; $installedFiles = @($env:VERSION_INSTALLED_STATS, $env:VERSION_INSTALLED_TSF32, $env:VERSION_INSTALLED_TSF64); foreach ($path in $installedFiles) { $version = Get-NumericVersion $path; if ($version -ne $base) { throw ('Installed file version mismatch: {0} is {1}; base version is {2}' -f $path, $version, $base) } }; $patchFiles = @(@{ Path = $env:VERSION_PATCH_STATS; Name = 'WeaselStats.exe' }, @{ Path = $env:VERSION_PATCH_SERVER; Name = 'WeaselServer.exe' }, @{ Path = $env:VERSION_PATCH_TSF32; Name = 'weasel.dll' }, @{ Path = $env:VERSION_PATCH_TSF64; Name = 'weaselx64.dll' }); foreach ($item in $patchFiles) { $version = Get-NumericVersion $item.Path; if ($version -ne $base) { throw ('Patch version mismatch: {0} is {1}; base version is {2}' -f $item.Path, $version, $base) }; $property = $manifest.files.PSObject.Properties[$item.Name]; if (!$property) { throw ('Manifest is missing file: {0}' -f $item.Name) }; $actualHash = Get-Sha256Hex $item.Path; if ($actualHash -cne [string]$property.Value) { throw ('Patch file does not belong to build {0}: {1}' -f $buildVersion, $item.Name) } }; Write-Host ('Version and build validation passed: base {0}, build {1}' -f $base, $buildVersion); exit 0 } catch { Write-Host ('[ERROR] {0}' -f $_.Exception.Message); exit 1 }"
+  "$ErrorActionPreference = 'Stop'; function Get-NumericVersion([string] $path) { $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path); $version = [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart); if ($version.ToString() -eq '0.0.0.0') { throw ('File has no valid version information: {0}' -f $path) }; return $version }; function Get-PeMachine([string] $path) { $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path)); try { $reader.BaseStream.Position = 60; $reader.BaseStream.Position = $reader.ReadInt32(); if ($reader.ReadUInt32() -ne 0x4550) { throw ('Invalid PE header: {0}' -f $path) }; return $reader.ReadUInt16() } finally { $reader.Dispose() } }; function Get-Sha256Hex([string] $path) { $stream = [IO.File]::OpenRead($path); $sha = [Security.Cryptography.SHA256]::Create(); try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '') } finally { $sha.Dispose(); $stream.Dispose() } }; function Get-Crc32([string] $value) { [uint32]$crc = [uint32]::MaxValue; foreach ($byte in [Text.Encoding]::UTF8.GetBytes($value)) { $crc = [uint32]($crc -bxor [uint32]$byte); for ($bit = 0; $bit -lt 8; ++$bit) { if (($crc -band 1) -ne 0) { $crc = [uint32](($crc -shr 1) -bxor 3988292384L) } else { $crc = [uint32]($crc -shr 1) } } }; return ('{0:X8}' -f ([uint32]($crc -bxor [uint32]::MaxValue))) }; try { $manifest = Get-Content -LiteralPath $env:PATCH_MANIFEST -Raw | ConvertFrom-Json; if ($manifest.schemaVersion -ne 1) { throw ('Unsupported manifest schema version: {0}' -f $manifest.schemaVersion) }; $buildMinute = [string]$manifest.buildMinute; $buildVersion = [string]$manifest.buildVersion; if ($buildMinute -notmatch '^\d{12}$' -or $buildVersion -notmatch '^[0-9A-F]{8}$') { throw 'Invalid build minute or patch build version format' }; $calculatedVersion = Get-Crc32 $buildMinute; if ($calculatedVersion -cne $buildVersion) { throw ('Patch build version validation failed: manifest {0}, calculated {1}' -f $buildVersion, $calculatedVersion) }; $base = Get-NumericVersion $env:VERSION_BASE; if ([string]$manifest.baseVersion -ne $base.ToString()) { throw ('Manifest base version mismatch: {0}; installed version: {1}' -f $manifest.baseVersion, $base) }; if ((Get-PeMachine $env:VERSION_BASE) -ne 0x8664 -or (Get-PeMachine $env:TSF64_TARGET) -ne 0x8664 -or (Get-PeMachine $env:TSF32_TARGET) -ne 0x014c) { throw 'Installed server or registered TSF architecture is unsupported' }; $installedFiles = @($env:VERSION_INSTALLED_TSF32, $env:VERSION_INSTALLED_TSF64, $env:TSF32_TARGET, $env:TSF64_TARGET); if (Test-Path -LiteralPath $env:VERSION_INSTALLED_STATS -PathType Leaf) { $installedFiles += $env:VERSION_INSTALLED_STATS }; foreach ($path in $installedFiles) { $version = Get-NumericVersion $path; if ($version -ne $base) { throw ('Installed file version mismatch: {0} is {1}; base version is {2}' -f $path, $version, $base) } }; $patchFiles = @(@{ Path = $env:VERSION_PATCH_STATS; Name = 'WeaselStats.exe' }, @{ Path = $env:VERSION_PATCH_SERVER; Name = 'WeaselServer.exe' }, @{ Path = $env:VERSION_PATCH_TSF32; Name = 'weasel.dll' }, @{ Path = $env:VERSION_PATCH_TSF64; Name = 'weaselx64.dll' }); foreach ($item in $patchFiles) { $version = Get-NumericVersion $item.Path; if ($version -ne $base) { throw ('Patch version mismatch: {0} is {1}; base version is {2}' -f $item.Path, $version, $base) }; $property = $manifest.files.PSObject.Properties[$item.Name]; if (!$property) { throw ('Manifest is missing file: {0}' -f $item.Name) }; $actualHash = Get-Sha256Hex $item.Path; if ($actualHash -cne [string]$property.Value) { throw ('Patch file does not belong to build {0}: {1}' -f $buildVersion, $item.Name) } }; Write-Host ('Version and build validation passed: base {0}, build {1}' -f $base, $buildVersion); exit 0 } catch { Write-Host ('[ERROR] {0}' -f $_.Exception.Message); exit 1 }"
 if errorlevel 1 goto :failed_before_stop
 
 echo Installation directory: %WEASEL_ROOT%
@@ -128,8 +133,10 @@ if errorlevel 1 (
 echo Backing up the installed files...
 copy /y "%WEASEL_ROOT%\WeaselServer.exe" "%BACKUP_DIR%\WeaselServer.exe" >nul
 if errorlevel 1 goto :backup_failed
-copy /y "%WEASEL_ROOT%\WeaselStats.exe" "%BACKUP_DIR%\WeaselStats.exe" >nul
-if errorlevel 1 goto :backup_failed
+if exist "%WEASEL_ROOT%\WeaselStats.exe" (
+  copy /y "%WEASEL_ROOT%\WeaselStats.exe" "%BACKUP_DIR%\WeaselStats.exe" >nul
+  if errorlevel 1 goto :backup_failed
+)
 copy /y "%WEASEL_ROOT%\weasel.dll" "%BACKUP_DIR%\weasel.dll" >nul
 if errorlevel 1 goto :backup_failed
 copy /y "%WEASEL_ROOT%\weaselx64.dll" "%BACKUP_DIR%\weaselx64.dll" >nul
@@ -197,15 +204,23 @@ echo [ERROR] Deployed file verification failed. Rolling back...
 
 :rollback
 call :replace_file "%BACKUP_DIR%\WeaselServer.exe" "%WEASEL_ROOT%\WeaselServer.exe" >nul 2>&1
-call :replace_file "%BACKUP_DIR%\WeaselStats.exe" "%WEASEL_ROOT%\WeaselStats.exe" >nul 2>&1
+if exist "%BACKUP_DIR%\WeaselStats.exe" (
+  call :replace_file "%BACKUP_DIR%\WeaselStats.exe" "%WEASEL_ROOT%\WeaselStats.exe" >nul 2>&1
+) else if exist "%WEASEL_ROOT%\WeaselStats.exe" (
+  del /f /q "%WEASEL_ROOT%\WeaselStats.exe" >nul 2>&1
+)
 call :replace_file "%BACKUP_DIR%\weasel.dll" "%WEASEL_ROOT%\weasel.dll" >nul 2>&1
 call :replace_file "%BACKUP_DIR%\weaselx64.dll" "%WEASEL_ROOT%\weaselx64.dll" >nul 2>&1
 call :replace_file "%BACKUP_DIR%\registered-weasel32.dll" "%TSF32_TARGET%" >nul 2>&1
 call :replace_file "%BACKUP_DIR%\registered-weasel64.dll" "%TSF64_TARGET%" >nul 2>&1
 fc /b "%BACKUP_DIR%\WeaselServer.exe" "%WEASEL_ROOT%\WeaselServer.exe" >nul
 if errorlevel 1 goto :rollback_failed
-fc /b "%BACKUP_DIR%\WeaselStats.exe" "%WEASEL_ROOT%\WeaselStats.exe" >nul
-if errorlevel 1 goto :rollback_failed
+if exist "%BACKUP_DIR%\WeaselStats.exe" (
+  fc /b "%BACKUP_DIR%\WeaselStats.exe" "%WEASEL_ROOT%\WeaselStats.exe" >nul
+  if errorlevel 1 goto :rollback_failed
+) else (
+  if exist "%WEASEL_ROOT%\WeaselStats.exe" goto :rollback_failed
+)
 fc /b "%BACKUP_DIR%\weasel.dll" "%WEASEL_ROOT%\weasel.dll" >nul
 if errorlevel 1 goto :rollback_failed
 fc /b "%BACKUP_DIR%\weaselx64.dll" "%WEASEL_ROOT%\weaselx64.dll" >nul

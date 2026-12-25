@@ -1,15 +1,14 @@
-#include "stdafx.h"
-#include <WeaselUI.h>
 #include "WeaselPanel.h"
+#include <WeaselUI.h>
 #include <commctrl.h>
 #include <atomic>
 #include <mutex>
 
 #pragma comment(lib, "comctl32.lib")
 
-using namespace weasel;
-
-class weasel::UIImpl {
+namespace weasel {
+// ----------------------------------------------------------------------------
+class UIImpl {
  public:
   enum class Visibility { Unchanged, Show, Hide, Timed };
   struct PendingUpdate {
@@ -51,7 +50,7 @@ class weasel::UIImpl {
              Visibility visibility = Visibility::Unchanged,
              size_t timeout = 0) {
     std::lock_guard lock(pending_mutex);
-    if (!accepting)
+    if (!dispatch_window)
       return;
     pending.context = source.ctx();
     pending.status = source.status();
@@ -67,7 +66,7 @@ class weasel::UIImpl {
     }
     if (!pending.posted) {
       pending.posted = true;
-      if (!panel.PostMessage(kRenderMessage))
+      if (!::PostMessage(dispatch_window, kRenderMessage, 0, 0))
         pending.posted = false;
     }
   }
@@ -76,7 +75,7 @@ class weasel::UIImpl {
     PendingUpdate update;
     {
       std::lock_guard lock(pending_mutex);
-      if (!accepting || !pending.posted)
+      if (!dispatch_window || !pending.posted)
         return;
       update = std::move(pending);
       pending = PendingUpdate{};
@@ -117,25 +116,35 @@ class weasel::UIImpl {
     return DefSubclassProc(window, message, wp, lp);
   }
 
-  void StartDispatch() {
-    accepting = true;
-    SetProp(panel.m_hWnd, L"WeaselUI.Owner", this);
-    if (rendering)
-      SetWindowSubclass(panel.m_hWnd, Dispatch, 1,
-                        reinterpret_cast<DWORD_PTR>(this));
+  bool StartDispatch() {
+    if (!rendering)
+      return true;
+    const HWND window = panel.hwnd();
+    if (!SetProp(window, L"WeaselUI.Owner", this))
+      return false;
+    if (!SetWindowSubclass(window, Dispatch, 1,
+                           reinterpret_cast<DWORD_PTR>(this))) {
+      RemoveProp(window, L"WeaselUI.Owner");
+      return false;
+    }
+    std::lock_guard lock(pending_mutex);
+    dispatch_window = window;
+    return true;
   }
 
   void StopDispatch() {
+    if (!rendering)
+      return;
     {
       std::lock_guard lock(pending_mutex);
-      accepting = false;
+      dispatch_window = nullptr;
       pending = PendingUpdate{};
     }
-    if (rendering)
-      RemoveWindowSubclass(panel.m_hWnd, Dispatch, 1);
-    RemoveProp(panel.m_hWnd, L"WeaselUI.Owner");
+    RemoveWindowSubclass(panel.hwnd(), Dispatch, 1);
+    RemoveProp(panel.hwnd(), L"WeaselUI.Owner");
     Hide();
   }
+
   void Refresh() {
     if (!panel.IsWindow())
       return;
@@ -147,7 +156,12 @@ class weasel::UIImpl {
   void Show();
   void Hide();
   void ShowWithTimeout(size_t millisec);
-  bool IsShown() const { return shown; }
+  BOOL IsShown() const {
+    return rendering ? shown.load() : ::IsWindowVisible(panel.hwnd());
+  }
+  BOOL IsCountingDown() const {
+    return rendering ? counting.load() : panel.IsCountingDown();
+  }
 
   static VOID CALLBACK OnTimer(_In_ HWND hwnd,
                                _In_ UINT uMsg,
@@ -160,7 +174,7 @@ class weasel::UIImpl {
   std::atomic<bool> reposition{false};
   std::mutex pending_mutex;
   PendingUpdate pending;
-  bool accepting = true;
+  HWND dispatch_window = nullptr;
 };
 
 void UIImpl::Show() {
@@ -169,7 +183,7 @@ void UIImpl::Show() {
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
   if (timer) {
-    KillTimer(panel.m_hWnd, timer);
+    KillTimer(panel.hwnd(), timer);
     timer = 0;
   }
   counting = false;
@@ -181,7 +195,7 @@ void UIImpl::Hide() {
   panel.ShowWindow(SW_HIDE);
   shown = false;
   if (timer) {
-    KillTimer(panel.m_hWnd, timer);
+    KillTimer(panel.hwnd(), timer);
     timer = 0;
   }
   counting = false;
@@ -193,7 +207,7 @@ void UIImpl::ShowWithTimeout(size_t millisec) {
   DLOG(INFO) << "ShowWithTimeout: " << millisec;
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
-  timer = SetTimer(panel.m_hWnd, reinterpret_cast<UINT_PTR>(this),
+  timer = SetTimer(panel.hwnd(), reinterpret_cast<UINT_PTR>(this),
                    static_cast<UINT>(millisec), &UIImpl::OnTimer);
   counting = timer != 0;
 }
@@ -209,40 +223,35 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
   }
 }
 
-bool UI::Create(HWND parent) {
-  if (pimpl_) {
-    pimpl_->panel.Create(
-        parent, 0, 0, WS_POPUP,
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        0U, 0);
-    pimpl_->StartDispatch();
-    return true;
-  }
+UI::UI() : pimpl_(nullptr), in_server_(false) {}
 
-  pimpl_ = new UIImpl(*this);
+UI::~UI() {
+  Destroy(true);
+}
+
+bool UI::Create(HWND parent, bool preview_mode) {
   if (!pimpl_)
+    pimpl_ = std::make_unique<UIImpl>(*this);
+  pimpl_->panel.SetPreviewMode(preview_mode);
+  if (!pimpl_->panel.Create(parent, preview_mode))
     return false;
-
-  pimpl_->panel.Create(
-      parent, 0, 0, WS_POPUP,
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-      0U, 0);
-  pimpl_->StartDispatch();
+  if (!pimpl_->StartDispatch()) {
+    pimpl_->panel.DestroyWindow();
+    return false;
+  }
   return true;
 }
 
 void UI::Destroy(bool full) {
-  if (pimpl_) {
-    // destroy panel
-    if (pimpl_->panel.IsWindow()) {
-      pimpl_->StopDispatch();
-      pimpl_->panel.DestroyWindow();
-    }
-    if (full) {
-      delete pimpl_;
-      pimpl_ = 0;
-      pDWR.reset();
-    }
+  if (!pimpl_)
+    return;
+  if (pimpl_->panel.IsWindow()) {
+    pimpl_->StopDispatch();
+    pimpl_->panel.DestroyWindow();
+  }
+  if (full) {
+    pimpl_->panel.ReleaseAllResources();
+    pimpl_.reset();
   }
 }
 
@@ -277,15 +286,15 @@ void UI::ShowWithTimeout(size_t millisec) {
     if (pimpl_->rendering)
       pimpl_->Queue(*this, false, nullptr, UIImpl::Visibility::Timed, millisec);
     else
-      pimpl_->ShowWithTimeout(millisec);
+      pimpl_->panel.ShowWithTimeout(millisec);
   }
 }
 
-bool UI::IsCountingDown() const {
-  return pimpl_ && pimpl_->counting;
+BOOL UI::IsCountingDown() const {
+  return pimpl_ && pimpl_->IsCountingDown();
 }
 
-bool UI::IsShown() const {
+BOOL UI::IsShown() const {
   return pimpl_ && pimpl_->IsShown();
 }
 
@@ -299,12 +308,12 @@ void UI::Refresh() {
 }
 
 void UI::UpdateInputPosition(RECT const& rc) {
-  if (pimpl_ && pimpl_->panel.IsWindow()) {
-    if (pimpl_->rendering)
-      pimpl_->Queue(*this, false, &rc);
-    else
-      pimpl_->panel.MoveTo(rc);
-  }
+  if (!pimpl_)
+    return;
+  if (pimpl_->rendering)
+    pimpl_->Queue(*this, false, &rc);
+  else if (pimpl_->panel.IsWindow())
+    pimpl_->panel.MoveTo(rc);
 }
 
 void UI::Update(const Context& ctx, const Status& status) {
@@ -323,3 +332,15 @@ void UI::Update(const Context& ctx, const Status& status) {
   }
   Refresh();
 }
+
+void UI::RepositionPreview() {
+  if (pimpl_ && !pimpl_->rendering && pimpl_->panel.IsWindow())
+    pimpl_->panel.RepositionPreview();
+}
+
+HWND UI::hwnd() {
+  if (pimpl_ && pimpl_->panel.IsWindow())
+    return pimpl_->panel.hwnd();
+  return nullptr;
+}
+}  // namespace weasel

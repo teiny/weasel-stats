@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout last commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install clang-format 18
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -44,13 +44,10 @@ jobs:
         variant: [msbuild, xmake]
     steps:
       - name: Checkout last commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           submodules: true
           fetch-depth: 0
-
-      - name: Fetch all tags
-        run: git fetch --tags
 
       - name: Configure build environment
         shell: bash
@@ -60,7 +57,7 @@ jobs:
 
       - name: Cache Boost
         id: cache-boost
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ${{ env.BOOST_ROOT }}
@@ -73,14 +70,15 @@ jobs:
           ./install_boost.bat
           ./build.bat boost arm64
 
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
+          arch: x64
           sdk: ${{ env.SDKVER }}
 
       # bundled winsparkle v0.9.2 to disable auto open ReleaseNoteUrl in default browser
       - name: cache bundled winsparkle
         id: cache-winsparkle
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ${{ github.workspace }}\winsparkle\x64\Release\WinSparkle.dll
@@ -120,7 +118,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          .\get-rime.ps1 -use dev
+          .\get-rime.ps1 -tag 1.18.0 -use dev -skip_server_stop
+
+      - name: Prepare input statistics dependencies
+        shell: pwsh
+        run: .\WeaselStats\fetch_dependencies.ps1
 
       - name: Build data
         shell: pwsh
@@ -145,6 +147,19 @@ jobs:
             .\xbuild.bat arm64 installer
           }
 
+      - name: Test language profile helper
+        if: matrix.variant == 'msbuild'
+        shell: powershell
+        run: .\test\TestWeaselLanguageProfile.ps1
+
+      - name: Test upgrade language settings
+        if: matrix.variant == 'msbuild'
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $installer = Get-Item .\output\archives\weasel*-installer.exe
+          .\test\TestWeaselUpgrade.ps1 -Installer $installer.FullName
+
       - name: Compress Debug Symbols
         if: matrix.variant == 'msbuild'
         shell: pwsh
@@ -154,7 +169,7 @@ jobs:
 
       - name: Upload artifacts
         if: matrix.variant == 'msbuild'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: weasel-artifact-${{ env.git_ref_name }}
           if-no-files-found: error
